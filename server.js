@@ -14,35 +14,66 @@ const paidOrders = new Map();
 app.use(express.json({ limit: "1mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
-async function sendOwnerSms(bodyText) {
-  const { TWILIO_SID, TWILIO_TOKEN, TWILIO_FROM, OWNER_PHONE } = process.env;
-  if (!TWILIO_SID || !TWILIO_TOKEN || !TWILIO_FROM || !OWNER_PHONE) {
-    console.warn("SMS skipped: missing Twilio env variables.");
-    return;
+async function sendOwnerNotification(bodyText) {
+  const {
+    TELEGRAM_BOT_TOKEN,
+    TELEGRAM_CHAT_ID,
+    TWILIO_SID,
+    TWILIO_TOKEN,
+    TWILIO_FROM,
+    OWNER_PHONE,
+  } = process.env;
+
+  let sent = false;
+
+  if (TELEGRAM_BOT_TOKEN && TELEGRAM_CHAT_ID) {
+    const tgResp = await fetch(
+      `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: TELEGRAM_CHAT_ID,
+          text: bodyText,
+        }),
+      }
+    );
+    if (!tgResp.ok) {
+      const errText = await tgResp.text();
+      console.error(`Telegram error ${tgResp.status}: ${errText}`);
+    } else {
+      sent = true;
+    }
   }
 
-  const auth = Buffer.from(`${TWILIO_SID}:${TWILIO_TOKEN}`).toString("base64");
-  const payload = new URLSearchParams({
-    To: OWNER_PHONE,
-    From: TWILIO_FROM,
-    Body: bodyText,
-  });
-
-  const resp = await fetch(
-    `https://api.twilio.com/2010-04-01/Accounts/${TWILIO_SID}/Messages.json`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Basic ${auth}`,
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: payload,
+  if (TWILIO_SID && TWILIO_TOKEN && TWILIO_FROM && OWNER_PHONE) {
+    const auth = Buffer.from(`${TWILIO_SID}:${TWILIO_TOKEN}`).toString("base64");
+    const payload = new URLSearchParams({
+      To: OWNER_PHONE,
+      From: TWILIO_FROM,
+      Body: bodyText,
+    });
+    const smsResp = await fetch(
+      `https://api.twilio.com/2010-04-01/Accounts/${TWILIO_SID}/Messages.json`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${auth}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: payload,
+      }
+    );
+    if (!smsResp.ok) {
+      const errText = await smsResp.text();
+      console.error(`Twilio error ${smsResp.status}: ${errText}`);
+    } else {
+      sent = true;
     }
-  );
+  }
 
-  if (!resp.ok) {
-    const errText = await resp.text();
-    throw new Error(`Twilio error ${resp.status}: ${errText}`);
+  if (!sent) {
+    console.warn("Notification skipped: configure TELEGRAM_BOT_TOKEN & TELEGRAM_CHAT_ID.");
   }
 }
 
@@ -123,7 +154,7 @@ app.post("/webhooks/ltc", async (req, res) => {
     const { order_id, payment_status, pay_amount } = req.body || {};
     if (order_id && ["confirmed", "finished"].includes(payment_status) && !paidOrders.has(order_id)) {
       paidOrders.set(order_id, { method: "LTC", at: new Date().toISOString() });
-      await sendOwnerSms(`MYRON STORE: تأكد دفع LTC للطلب ${order_id} (${pay_amount ?? ""} LTC).`);
+      await sendOwnerNotification(`MYRON STORE: تأكد دفع LTC للطلب ${order_id} (${pay_amount ?? ""} LTC).`);
     }
 
     return res.status(200).send("OK");
@@ -150,7 +181,7 @@ app.post("/api/payments/likecard/confirm", async (req, res) => {
     }
 
     paidOrders.set(orderId, { method: "LIKECARD", amountSar, at: new Date().toISOString() });
-    await sendOwnerSms(`MYRON STORE: تم تأكيد دفع لايك كارد للطلب ${orderId} (${amountSar ?? ""} SAR).`);
+    await sendOwnerNotification(`MYRON STORE: تم تأكيد دفع لايك كارد للطلب ${orderId} (${amountSar ?? ""} SAR).`);
     return res.json({ ok: true, orderId });
   } catch (err) {
     console.error(err);
